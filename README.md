@@ -85,17 +85,41 @@ int main() {
 C, call `arrow_dicom_read_files` in
 [`arrow_dicom.h`](crates/arrow-dicom-capi/include/arrow_dicom.h).
 
-## What you get
+## Example: from DICOM to Arrow
 
-| path | keyword | vr | text |
-|---|---|---|---|
-| `00080060` | Modality | CS | CT |
-| `00081140` | ReferencedImageSequence | SQ | |
-| `00081140[0].00081155` | ReferencedSOPInstanceUID | UI | 1.2.3 |
-| `00100010` | PatientName | PN | Doe^Jane |
+A small, made-up DICOM file, as pydicom prints it:
 
-Each row also has `file`, `offset`, `depth`, `tag`, `length`, `value` (the bytes),
-`text_status` and `deviations`. All columns are described in
+```text
+(0008,0005) Specific Character Set              CS: 'ISO_IR 100'
+(0008,0060) Modality                            CS: 'CT'
+(0008,1140)  Referenced Image Sequence  1 item(s) ----
+   (0008,1155) Referenced SOP Instance UID         UI: 1.2.3
+   ---------
+(0010,0010) Patient's Name                      PN: 'Doe^Zoë'
+(0028,0010) Rows                                US: 512
+```
+
+`arrow_dicom.read("example.dcm")` turns it into these rows:
+
+| offset | path | depth | tag | vr | keyword | length | value | text | text_status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 172 | `00080005` | 0 | `0x00080005` | CS | SpecificCharacterSet | 10 | `49 53 4F 5F 49 52 20 31 30 30` | ISO_IR 100 | ok |
+| 190 | `00080060` | 0 | `0x00080060` | CS | Modality | 2 | `43 54` | CT | ok |
+| 200 | `00081140` | 0 | `0x00081140` | SQ | ReferencedImageSequence | 22 | *null* | *null* | *null* |
+| 220 | `00081140[0].00081155` | 1 | `0x00081155` | UI | ReferencedSOPInstanceUID | 6 | `31 2E 32 2E 33 00` | 1.2.3 | ok |
+| 234 | `00100010` | 0 | `0x00100010` | PN | PatientName | 8 | `44 6F 65 5E 5A 6F EB 20` | Doe^Zoë | ok |
+| 250 | `00280010` | 0 | `0x00280010` | US | Rows | 2 | `00 02` | *null* | *null* |
+
+- **Nested elements** are ordinary rows. `path` says where they are: this one is in
+  the first item, `[0]`, of the sequence `00081140`.
+- **`value`** has the bytes as stored, including padding. **`text`** has the decoded
+  text without it, here from Latin-1. Numbers such as Rows have no text: `00 02` is
+  512 in little endian.
+- **Two columns are left out here.** `file` is `example.dcm` in every row. `deviations`
+  is null, because nothing is wrong with this file.
+- The rows of the file meta group (`0002xxxx`) come first, and are left out too.
+
+`tag` is an integer, shown here in hexadecimal. All columns are described in
 [ARCHITECTURE.md](docs/ARCHITECTURE.md#schema).
 
 ## Recipes
