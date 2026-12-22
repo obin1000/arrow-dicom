@@ -11,3 +11,5 @@ First version.
 - Strict by default: a file that breaks the standard is refused with the position
   and the reason
 - Tolerant mode, which accepts a fixed set of deviations and records each one
+- Rust: `value::Attribute` converts the value of an element to a typed value, exactly or not
+  at all
