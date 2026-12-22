@@ -13,11 +13,15 @@ use crate::error::Error;
 /// No batches are returned unless the whole file parsed successfully.
 pub fn read_file(path: impl AsRef<Path>, options: ReadOptions) -> Result<Vec<RecordBatch>, Error> {
     let path = path.as_ref();
-    let data = std::fs::read(path).map_err(|source| Error::Io { path: path.into(), source })?;
+    let data = load(path)?;
     build(&path.to_string_lossy(), &data, options).map_err(|e| match e {
         BuildError::Parse(source) => Error::Parse { path: path.into(), source },
         BuildError::Arrow(e) => Error::Arrow(e),
     })
+}
+
+pub(crate) fn load(path: &Path) -> Result<Vec<u8>, Error> {
+    std::fs::read(path).map_err(|source| Error::Io { path: path.into(), source })
 }
 
 /// Stream of batches from a list of files, read one at a time in order.
