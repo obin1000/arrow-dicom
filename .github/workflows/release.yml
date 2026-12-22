@@ -1,0 +1,140 @@
+name: Release
+
+# A tag builds and publishes. A pull request that touches the release process
+# builds the same files, to show that it works, and publishes nothing.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/release_notes.py
+      - crates/arrow-dicom-capi/build.rs
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: The tag must be on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: Tag, version and changelog must agree
+        run: python3 scripts/release_notes.py "$GITHUB_REF_NAME" > notes.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notes
+          path: notes.md
+
+  test:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            args: --zig --compatibility manylinux2014
+          - os: ubuntu-24.04-arm
+            args: --zig --compatibility manylinux2014
+          - os: windows-latest
+          - os: macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: rustup toolchain install stable --profile minimal
+      - name: Build
+        working-directory: crates/arrow-dicom-python
+        run: >
+          uvx --from 'maturin[zig]>=1.16,<2' maturin build
+          --release --locked --out "$GITHUB_WORKSPACE/dist" ${{ matrix.args }}
+      - name: Install the wheel and use it
+        run: |
+          uv run --no-project python crates/arrow-dicom-capi/tests/make_sample.py sample.dcm odd.dcm
+          uv run --no-project --with dist/*.whl --with pyarrow python -c "
+          import arrow_dicom, pyarrow
+          table = pyarrow.table(arrow_dicom.read('sample.dcm'))
+          assert table['text'].to_pylist()[-1] == 'A^B', table
+          print(arrow_dicom.__version__)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest available, for the oldest glibc.
+          - { os: ubuntu-22.04, name: linux-x86_64, archive: tar.gz }
+          - { os: ubuntu-22.04-arm, name: linux-aarch64, archive: tar.gz }
+          - { os: windows-latest, name: windows-x86_64, archive: zip }
+          - { os: macos-latest, name: macos-arm64, archive: tar.gz }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal
+      - name: Build and test
+        run: |
+          cmake -S crates/arrow-dicom-capi -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release
+          ctest --test-dir build -C Release --output-on-failure
+      - name: Package
+        run: |
+          name=arrow-dicom-c-${{ matrix.name }}
+          mkdir -p "$name/lib" dist
+          cp -r crates/arrow-dicom-capi/include "$name/"
+          cd build/cargo/release
+          for file in *arrow_dicom_c.{so,a,dylib,dll,dll.lib,lib}; do
+            if [ -f "$file" ]; then cp "$file" "$GITHUB_WORKSPACE/$name/lib/"; fi
+          done
+          cd "$GITHUB_WORKSPACE"
+          ls -R "$name"
+          if [ "${{ matrix.archive }}" = zip ]; then
+            cmake -E tar cf "dist/$name.zip" --format=zip "$name"
+          else
+            tar czf "dist/$name.tar.gz" "$name"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [check, test, python, native]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mv files/notes.md .
+          (cd files && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" files/* --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes-file notes.md

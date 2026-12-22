@@ -32,6 +32,11 @@ set_target_properties(arrow_dicom PROPERTIES
   INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/include")
 if(WIN32)
   set_target_properties(arrow_dicom PROPERTIES IMPORTED_IMPLIB "${import_library}")
+elseif(APPLE)
+  # The name set in build.rs. CMake adds the matching rpath to programs.
+  set_target_properties(arrow_dicom PROPERTIES IMPORTED_SONAME "@rpath/libarrow_dicom_c.dylib")
+else()
+  set_target_properties(arrow_dicom PROPERTIES IMPORTED_SONAME "libarrow_dicom_c.so")
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)
