@@ -1,6 +1,6 @@
 # arrow-dicom
 
-> DICOM reader for Python, Rust, C and C++ that returns Apache Arrow data: one row per data element, with one fixed schema for every file. Reading only. It does not write DICOM, decode pixels or de-identify.
+> DICOM reader for Python, Rust, C and C++ that returns Apache Arrow data: one row per file with typed columns for chosen attributes, or one row per data element with everything in the file. Reading only. It does not write DICOM, decode pixels or de-identify.
 
 Repository: https://github.com/obin1000/arrow-dicom
 Not on PyPI or crates.io. Install from git; this compiles Rust code:
@@ -11,28 +11,55 @@ Not on PyPI or crates.io. Install from git; this compiles Rust code:
 
 ## Python API
 
-`arrow_dicom.read(paths, *, include_pixel_data=False, tolerant=False) -> ElementStream`
+- `arrow_dicom.read_attributes(paths, columns, *, tolerant=False, errors="raise") -> ArrowStream`: one row per file. Use this one unless you need all elements.
+- `arrow_dicom.read_elements(paths, *, include_pixel_data=False, tolerant=False) -> ArrowStream`: one row per data element.
+
+Both:
 
 - `paths`: one path or an iterable of paths. Directories are not expanded.
 - The result supports the Arrow PyCapsule interface. Pass it to `polars.DataFrame(...)` or `pyarrow.table(...)`. It has no other methods and can be consumed once.
-- Files are opened while the stream is consumed, so errors are raised by the consumer, not by `read`. The exception type depends on the consumer. The message names the file.
-- The first bad file ends the stream. To skip bad files, read them one at a time.
+- Files are opened while the stream is consumed, so errors are raised by the consumer, not by these functions. The exception type depends on the consumer. The message names the file.
+- The first bad file ends the stream. With `read_attributes(..., errors="report")` it gets a row with only `file` and `error` instead.
 
 ```python
 import arrow_dicom
 import polars as pl
 
-frames = []
-for path in ["a.dcm", "odd.dcm"]:
-    try:
-        frames.append(pl.DataFrame(arrow_dicom.read(path)))
-    except Exception as error:
-        print("refused:", error)
-df = pl.concat(frames)
-name = df.filter(pl.col("path") == "00100010")["text"].to_list()
+columns = ["PatientName", "StudyDate", "Rows", "PixelSpacing"]
+df = pl.DataFrame(arrow_dicom.read_attributes(["a.dcm", "odd.dcm"], columns, errors="report"))
+refused = df.filter(pl.col("error").is_not_null())
+problems = df.explode("issues").unnest("issues").drop_nulls("reason")
+print(df, refused["file"].to_list(), problems.height)
 ```
 
-## Schema
+## read_attributes: one row per file
+
+`columns` is a list of requests, or a dict from column name to request:
+
+- `"PatientID"`: keyword, exactly as in the DICOM dictionary
+- `"00100020"`: tag, 8 hexadecimal digits
+- `"ReferencedImageSequence[0].ReferencedSOPInstanceUID"`: inside a sequence, always with an item number
+
+A request that cannot work raises ValueError at once: unknown keyword, sequence without item number, duplicate name, private attribute, pixel data.
+
+The result has the columns `file`, the requested ones, `issues` and `error`. Types come from the DICOM dictionary, never from the files:
+
+| VR | Arrow type |
+|---|---|
+| text, UI, PN, DT | large_utf8 |
+| US, UL, UV / SS, SL, SV | uint16, uint32, uint64 / int16, int32, int64 |
+| US or SS, IS | int32 |
+| FL / FD, DS | float32 / float64 |
+| DA / TM | date32 / time64[us] |
+| AT | uint32, 0xGGGGEEEE |
+| OB, OW, UN and other | large_binary |
+
+- Attributes that may have several values, such as PixelSpacing and ImageType, are always lists.
+- `issues`: list<struct<column, reason>>, null if there are none. A value listed there is null, except for accepted deviations in tolerant mode other than `duplicate_tag`.
+- Null without an entry in `issues` means absent or empty. Always check `issues` before treating null as missing.
+- Reasons: `invalid_value`, `partial_value`, `out_of_range`, `wrong_multiplicity`, `unexpected_vr`, `ambiguous_vr`, `invalid_bytes`, `unsupported_charset`, `duplicate_tag`.
+
+## read_elements: one row per data element
 
 | Column | Arrow type | Meaning |
 |---|---|---|
@@ -49,10 +76,10 @@ name = df.filter(pl.col("path") == "00100010")["text"].to_list()
 | text_status | utf8, nullable | `ok`, `invalid_bytes`, `unsupported_charset`. Null for binary VRs |
 | deviations | list<utf8>, nullable | Only in tolerant mode: what was wrong with this element |
 
-## Rules that are easy to get wrong
+### Rules that are easy to get wrong
 
 - Filter on `path` or on `keyword` together with `depth == 0` for top-level attributes. A keyword also matches inside sequences.
-- Numbers (US, SS, UL, SL, FL, FD) are not in `text`. Decode `value`, for example `struct.unpack("<H", value)` for US. DS and IS are numbers written as text, so parse `text`.
+- Prefer `read_attributes` for numbers and dates. Here numbers (US, SS, UL, SL, FL, FD) are not in `text`. Decode `value`, for example `struct.unpack("<H", value)` for US. DS and IS are numbers written as text, so parse `text`.
 - Multiple values are one string separated by backslashes: `text.split("\\")`.
 - A null `text` with `text_status` other than `ok` means the text exists but could not be decoded. Do not treat it as missing.
 - With `tolerant=True` a path can occur twice, marked `duplicate_tag`. The two values may differ.
@@ -62,30 +89,44 @@ name = df.filter(pl.col("path") == "00100010")["text"].to_list()
 ## Rust API
 
 ```rust
+use arrow_dicom::{AttributeOptions, AttributeReader, Column};
 use arrow_dicom::{ElementReader, ReadOptions, element_schema, read_bytes, read_file};
 
+// One row per file. Both readers are an arrow_array::RecordBatchReader.
+let columns = vec![Column::new("PatientID")?, Column::new("Rows")?.named("height")];
+let options = AttributeOptions::default().with_report_errors(true);
+let reader = AttributeReader::new(paths, columns, options)?; // arrow_dicom::ColumnError
+
+// One row per data element.
 let options = ReadOptions::default().with_pixel_data(true).with_tolerant(true);
 let batches: Vec<arrow_array::RecordBatch> = read_file("a.dcm", options)?; // arrow_dicom::Error
 let batches = read_bytes("name", &bytes, options)?;
-let reader = ElementReader::new(paths, options); // arrow_array::RecordBatchReader over many files
+let reader = ElementReader::new(paths, options);
 ```
 
-`arrow_dicom::parse::Parser` gives the elements without building Arrow data.
+`arrow_dicom::parse::Parser` gives the elements without building Arrow data, and `arrow_dicom::value::Attribute` converts the value of one.
 
 ## C and C++ API
 
 ```c
-/* flags: ARROW_DICOM_INCLUDE_PIXEL_DATA | ARROW_DICOM_TOLERANT. Paths are UTF-8. */
-int32_t arrow_dicom_read_files(const char* const* paths, size_t path_count,
+/* Strings are UTF-8. flags: ARROW_DICOM_TOLERANT | ARROW_DICOM_REPORT_ERRORS.
+ * names may be NULL. ARROW_DICOM_INVALID_COLUMN puts the reason in message. */
+int32_t arrow_dicom_read_attributes(const char* const* paths, size_t path_count,
+                                    const char* const* attributes, const char* const* names,
+                                    size_t column_count, uint32_t flags,
+                                    struct ArrowArrayStream* out,
+                                    char* message, size_t message_size);
+/* flags: ARROW_DICOM_INCLUDE_PIXEL_DATA | ARROW_DICOM_TOLERANT. */
+int32_t arrow_dicom_read_elements(const char* const* paths, size_t path_count,
                                uint32_t flags, struct ArrowArrayStream* out);
 const char* arrow_dicom_version(void);
 ```
 
-C++: `arrow_dicom::ElementReader reader({"a.dcm"}, options);`, then `reader.next()` until it returns `std::nullopt`, or `reader.stream()` for an Arrow library. Errors are thrown as `arrow_dicom::Error`.
+C++: `arrow_dicom::AttributeReader reader({"a.dcm"}, {"PatientID", {"Rows", "height"}}, options);` or `arrow_dicom::ElementReader reader({"a.dcm"}, options);`, then `reader.next()` until it returns `std::nullopt`, or `reader.stream()` for an Arrow library. Errors are thrown as `arrow_dicom::Error`.
 
 ## More
 
 - [README](https://github.com/obin1000/arrow-dicom/blob/main/README.md): recipes for Parquet, pandas and DuckDB
-- [Architecture](https://github.com/obin1000/arrow-dicom/blob/main/docs/ARCHITECTURE.md): schema, tolerant mode, known limits
+- [Architecture](https://github.com/obin1000/arrow-dicom/blob/main/docs/ARCHITECTURE.md): schemas, tolerant mode, known limits
 - [C header](https://github.com/obin1000/arrow-dicom/blob/main/crates/arrow-dicom-capi/include/arrow_dicom.h)
 - [Python type stubs](https://github.com/obin1000/arrow-dicom/blob/main/crates/arrow-dicom-python/python/arrow_dicom/_native.pyi)

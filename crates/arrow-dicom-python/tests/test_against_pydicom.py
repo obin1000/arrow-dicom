@@ -86,7 +86,7 @@ def compare_with_pydicom(path: Path, tolerant: bool) -> dict:
         **expected_rows(ds.file_meta, {}),
         **expected_rows(ds, {}),
     }
-    table = pa.table(arrow_dicom.read(path, include_pixel_data=True, tolerant=tolerant))
+    table = pa.table(arrow_dicom.read_elements(path, include_pixel_data=True, tolerant=tolerant))
     table.validate(full=True)
     # Of duplicated elements, both this and pydicom keep the last.
     actual = {r["path"]: r for r in table.to_pylist() if not r["path"].endswith("]")}
@@ -128,10 +128,10 @@ def test_tolerant_mode_agrees_with_pydicom(name):
 @pytest.mark.parametrize("name", [n for n in FILES if n not in REFUSED])
 def test_encoding_is_found_without_header(name, tmp_path):
     """Cut off everything before the data set: the content must not change."""
-    table = pa.table(arrow_dicom.read(FILES[name], include_pixel_data=True))
+    table = pa.table(arrow_dicom.read_elements(FILES[name], include_pixel_data=True))
     # Tolerance makes no difference to the file as it is.
     options = {"include_pixel_data": True, "tolerant": True}
-    assert pa.table(arrow_dicom.read(FILES[name], **options)).equals(table)
+    assert pa.table(arrow_dicom.read_elements(FILES[name], **options)).equals(table)
 
     main = table.filter(pc.greater_equal(table["tag"], 0x00030000))
     if main.num_rows == 0:
@@ -141,9 +141,9 @@ def test_encoding_is_found_without_header(name, tmp_path):
     encapsulated = pc.any(pc.match_substring(main["path"], "7FE00010[")).as_py()
     if encapsulated or main["tag"][0].as_py() >> 16 != 8:
         with pytest.raises(Exception, match="encoding|no DICM marker"):
-            pa.table(arrow_dicom.read(bare, **options))
+            pa.table(arrow_dicom.read_elements(bare, **options))
         return
-    found = pa.table(arrow_dicom.read(bare, **options))
+    found = pa.table(arrow_dicom.read_elements(bare, **options))
     columns = ["path", "depth", "tag", "vr", "keyword", "length", "value", "text", "text_status"]
     assert found.select(columns).equals(main.select(columns))
     assert found["deviations"][0].as_py() == NO_HEADER
@@ -154,7 +154,7 @@ def test_encoding_is_found_without_header(name, tmp_path):
 def test_same_text(name):
     path = FILES[name]
     ds = pydicom.dcmread(path)
-    for row in pa.table(arrow_dicom.read(path)).to_pylist():
+    for row in pa.table(arrow_dicom.read_elements(path)).to_pylist():
         if row["text_status"] != "ok" or "[" in row["path"] or row["tag"] >> 16 == 2:
             continue
         if row["tag"] not in ds or row["vr"] in {"DS", "IS", "UN"}:
@@ -172,9 +172,9 @@ def test_same_text(name):
 @pytest.mark.parametrize("name", REFUSED)
 def test_refused_for_the_right_reason(name):
     with pytest.raises(Exception, match=REFUSED[name]):
-        pa.table(arrow_dicom.read(FILES[name]))
+        pa.table(arrow_dicom.read_elements(FILES[name]))
     if name not in TOLERATED:
         # Tolerant mode words this one differently: it looked for an encoding.
         reason = "encoding" if name.endswith("meta_missing_tsyntax.dcm") else REFUSED[name]
         with pytest.raises(Exception, match=reason):
-            pa.table(arrow_dicom.read(FILES[name], tolerant=True))
+            pa.table(arrow_dicom.read_elements(FILES[name], tolerant=True))
