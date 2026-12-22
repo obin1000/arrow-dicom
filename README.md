@@ -4,7 +4,7 @@
 
 **arrow-dicom** is a DICOM reader for **Python, Rust, C and C++** that turns
 medical imaging files into [Apache Arrow](https://arrow.apache.org) tables. Load
-DICOM metadata straight into **Polars, pandas, DuckDB or PyArrow**, or save it as
+DICOM metadata straight into **pandas, Polars, DuckDB or PyArrow**, or save it as
 **Parquet**, without writing a loop over tags.
 
 - **One row per data element**, including nested sequences and private tags. The
@@ -30,15 +30,15 @@ package is not on PyPI yet:
 
 ```sh
 pip install "git+https://github.com/obin1000/arrow-dicom#subdirectory=crates/arrow-dicom-python"
-pip install polars
+pip install pandas pyarrow
 ```
 
 ```python
 import arrow_dicom
-import polars as pl
+import pyarrow as pa
 
-df = pl.DataFrame(arrow_dicom.read(["a.dcm", "b.dcm"]))
-print(df.filter(pl.col("keyword") == "PatientName").select("file", "text"))
+df = pa.table(arrow_dicom.read(["a.dcm", "b.dcm"])).to_pandas()
+print(df.loc[df["keyword"] == "PatientName", ["file", "text"]])
 ```
 
 ### Rust
@@ -110,13 +110,14 @@ import pyarrow.parquet as pq
 pq.write_table(pa.table(arrow_dicom.read(["a.dcm", "b.dcm"])), "metadata.parquet")
 ```
 
-Get a pandas DataFrame:
+Get a Polars DataFrame, which needs no PyArrow:
 
 ```python
 import arrow_dicom
-import pyarrow as pa
+import polars as pl
 
-df = pa.table(arrow_dicom.read("a.dcm")).to_pandas()
+df = pl.DataFrame(arrow_dicom.read(["a.dcm", "b.dcm"]))
+print(df.filter(pl.col("keyword") == "PatientName").select("file", "text"))
 ```
 
 One row per file, with a column per attribute:
