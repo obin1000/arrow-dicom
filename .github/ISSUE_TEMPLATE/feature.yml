@@ -1,0 +1,20 @@
+name: Feature
+description: Something the library should be able to do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what is in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: How can we tell that it works, and that the result is correct?
