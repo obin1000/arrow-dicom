@@ -121,6 +121,8 @@ contain file paths.
 
 ## Known limits
 
+[CONFORMANCE.md](CONFORMANCE.md) lists what is supported per part of the standard.
+
 - Deflated transfer syntaxes are refused.
 - Text is decoded for ASCII, ISO_IR 100 (Latin-1) and ISO_IR 192 (UTF-8). For
   other character sets only plain ASCII values are decoded.

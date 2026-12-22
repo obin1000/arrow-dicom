@@ -56,7 +56,7 @@ name = df.filter(pl.col("path") == "00100010")["text"].to_list()
 - Multiple values are one string separated by backslashes: `text.split("\\")`.
 - A null `text` with `text_status` other than `ok` means the text exists but could not be decoded. Do not treat it as missing.
 - With `tolerant=True` a path can occur twice, marked `duplicate_tag`. The two values may differ.
-- With `include_pixel_data=True`, compressed pixel data has one row per fragment, `7FE00010[0]` being the Basic Offset Table.
+- With `include_pixel_data=True`, compressed pixel data has one row per fragment, `7FE00010[0]` being the Basic Offset Table. A fragment is not always a whole frame, and it is still compressed.
 - The output contains patient data. Do not print or log values.
 
 ## Rust API
@@ -87,5 +87,6 @@ C++: `arrow_dicom::ElementReader reader({"a.dcm"}, options);`, then `reader.next
 
 - [README](https://github.com/obin1000/arrow-dicom/blob/main/README.md): recipes for Parquet, pandas and DuckDB
 - [Architecture](https://github.com/obin1000/arrow-dicom/blob/main/docs/ARCHITECTURE.md): schema, tolerant mode, known limits
+- [DICOM conformance](https://github.com/obin1000/arrow-dicom/blob/main/docs/CONFORMANCE.md): what is supported, refused, or not checked
 - [C header](https://github.com/obin1000/arrow-dicom/blob/main/crates/arrow-dicom-capi/include/arrow_dicom.h)
 - [Python type stubs](https://github.com/obin1000/arrow-dicom/blob/main/crates/arrow-dicom-python/python/arrow_dicom/_native.pyi)
