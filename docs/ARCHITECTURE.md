@@ -1,15 +1,21 @@
 # Architecture
 
 ```
-file bytes ──> parse::Parser ──> batch ──> ElementReader ──> Arrow C stream ──> C, C++, Python, ...
-               zero-copy events  columns   one file at a time
+file bytes ──> parse::Parser ──┬──> batch ───────────────> ElementReader ────┬──> Arrow C stream ──> C, C++, Python, ...
+               zero-copy events│    a row per element                        │
+                               └──> value ──> attributes ─> AttributeReader ─┘
+                                    exact conversion   a row per file
 ```
 
-New languages should bind to the Arrow C stream returned by
-`arrow_dicom_read_files`. Most Arrow implementations can import it directly, so
+There are two tables. The **element table** is the complete record of a file. The
+**attribute table** has one row per file and a typed column per requested attribute. It is
+built from the parser's events, not from the element table.
+
+New languages should bind to the Arrow C streams returned by
+`arrow_dicom_read_elements` and `arrow_dicom_read_attributes`. Most Arrow implementations can import it directly, so
 a binding does not need code for individual columns.
 
-## Schema
+## Element table
 
 One row per data element, in file order, including the file meta group. The
 schema is the same for every file, so any set of files can be concatenated.
@@ -31,6 +37,54 @@ schema is the same for every file, so any set of files can be concatenated.
 
 When pixel data is requested, each encapsulated fragment is a row with path
 `7FE00010[n]`. Fragment 0 is the Basic Offset Table.
+
+## Attribute table
+
+One row per file, in the order given.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `file` | string | Path as given |
+| One per request | See below, nullable | The value, converted exactly. Null if absent, empty, or listed in `issues` |
+| `issues` | list of struct of `column` and `reason`, nullable | What could not be converted, or is not as the standard says. `column` is null if it concerns the file as a whole |
+| `error` | string, nullable | Why the file was refused. Only used if errors are reported rather than raised |
+
+**The columns depend on the request, never on the files.** Their types follow from the
+value representation (VR) in the dictionary:
+
+| VR | Arrow type | Notes |
+|---|---|---|
+| `AE AS CS DT LO LT PN SH ST UC UI UR UT` | large string | Without trailing padding. `DT` is not converted, because values with and without a time zone do not fit one type |
+| `US`, `UL`, `UV` | uint16, uint32, uint64 | |
+| `SS`, `SL`, `SV` | int16, int32, int64 | |
+| `US or SS` | int32 | Holds both |
+| `FL`, `FD` | float32, float64 | |
+| `IS` | int32 | The range that the standard allows |
+| `DS` | float64 | Exact up to 15 digits. The standard allows 16 characters, and a number of 16 digits may be rounded. The stored text is in the element table |
+| `DA` | date32 | Also in the old form `YYYY.MM.DD` |
+| `TM` | time64, microseconds | Also in the old form `HH:MM:SS` |
+| `AT` | uint32 | `0xGGGGEEEE` |
+| Other | large binary | Numbers in little endian. Never split into several values |
+
+An attribute that always has one value gives a single value. Every other gives a list, also
+in files where it has one. An empty component, as in `0.5\`, is null in the list, or an empty
+string in text. Attributes that stand for a range of tags, such as those of overlays, private
+attributes and pixel data cannot be requested.
+
+| `reason` | Meaning |
+|---|---|
+| `invalid_value` | Not a valid number, date or time |
+| `partial_value` | A time without minutes or seconds |
+| `out_of_range` | Valid, but does not fit the type. Includes leap seconds |
+| `wrong_multiplicity` | More or fewer values than the dictionary allows |
+| `unexpected_vr` | Stored with a VR that cannot be converted exactly, including `UN`. Integers may be stored in any integer VR in which they fit the type |
+| `ambiguous_vr` | The file does not settle whether a number is signed |
+| `invalid_bytes`, `unsupported_charset` | As `text_status` in the element table |
+| `duplicate_tag` | In tolerant mode: the attribute, or a sequence around it, occurs more than once. There is no value |
+| Other [deviations](#tolerant-mode) | In tolerant mode: accepted in this file or this attribute. The value is there |
+
+An empty attribute is not an issue: the standard allows it, and it is common. The whole file is
+parsed even if the requested attributes come first, because only that shows that it is intact.
 
 ## Tolerant mode
 
@@ -69,13 +123,14 @@ file. That leads to these limits:
   would remain unknown.
 
 What to do with a recorded deviation is up to the caller. In particular, choosing
-between duplicates needs a decision: they may hold different values.
+between duplicates needs a decision: they may hold different values. The attribute table
+therefore gives no value for them.
 
 ## Decisions
 
-**Elements as rows, not files as rows.** A table with one column per attribute
-needs a schema that depends on the files, and has to resolve conflicts between
-them. That belongs in a layer on top, where the caller chooses the columns.
+**Two tables.** A DICOM file is a tree. One row per element loses nothing of it, but mixes
+all types in one column. One row per file is what analysis needs, but only works for
+attributes that the caller chooses: a schema that depends on the files would not be stable.
 
 **All or nothing per file.** A file that cannot be accepted produces an error
 with a byte offset, and no rows. This holds in both modes. An error ends the stream. Skipping a
@@ -115,6 +170,10 @@ contain file paths.
   tolerant mode accepts are compared too, along with what it must record.
 - The headers are cut off those same files, and tolerant mode must find the
   right encoding for each or refuse it.
+- Every standard attribute in those files is also requested from the attribute table, about
+  12,900 in total. Each value must equal pydicom's, and the number of values that are not
+  converted is listed per file and reason.
+- The number of values that each attribute may have is compared with pydicom's dictionary.
 - Property tests and a fuzz target feed in random and damaged input.
 - Lints forbid panics, unchecked arithmetic, indexing and narrowing casts in
   library code.
@@ -133,8 +192,7 @@ contain file paths.
 
 ## Next steps
 
-1. Typed columns for numbers, dates and times, with a status like `text_status`.
-2. A wide table: one row per file, for attributes chosen by the caller.
-3. More character sets, each checked against the examples in PS3.5.
-4. Pixel data as Arrow tensors: native first, then compressed formats.
-5. Reading files in parallel, and skipping pixel data on disk.
+1. More character sets, each checked against the examples in PS3.5.
+2. In the attribute table: all items of a sequence as a list, and private attributes.
+3. Pixel data as Arrow tensors: native first, then compressed formats.
+4. Reading files in parallel, and skipping pixel data on disk.

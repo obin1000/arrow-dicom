@@ -7,19 +7,20 @@ medical imaging files into [Apache Arrow](https://arrow.apache.org) tables. Load
 DICOM metadata straight into **pandas, Polars, DuckDB or PyArrow**, or save it as
 **Parquet**, without writing a loop over tags.
 
-- **One row per data element**, including nested sequences and private tags. The
-  schema is the same for every file.
+- **One row per file**, with a typed column for each attribute you ask for: numbers,
+  dates and times instead of text.
+- **Or one row per data element**, with everything in the file, including nested
+  sequences and private tags.
 - **Strict by default.** A damaged file gives an error with a byte position,
   never wrong or partial data. An opt-in [tolerant mode](#files-that-break-the-standard)
   records every deviation it accepts.
-- **Nothing is hidden.** Every row keeps the original bytes. Text that cannot be
-  decoded exactly is marked, not guessed.
+- **Nothing is guessed.** A value that cannot be converted exactly is null, with the
+  reason next to it. The original bytes stay available.
 - **Memory-safe core** in Rust without `unsafe` code, checked element by element
   against [pydicom](https://pydicom.github.io).
 
-> **Status: early.** It does not decode pixels or provide typed number and date
-> columns yet. It has not been validated for clinical use. The output contains
-> patient data, as the input does: nothing is de-identified.
+> **Status: early.** It does not decode pixels. It has not been validated for clinical
+> use. The output contains patient data, as the input does: nothing is de-identified.
 
 ## Quick start
 
@@ -37,8 +38,9 @@ pip install pandas pyarrow
 import arrow_dicom
 import pyarrow as pa
 
-df = pa.table(arrow_dicom.read(["a.dcm", "b.dcm"])).to_pandas()
-print(df.loc[df["keyword"] == "PatientName", ["file", "text"]])
+columns = ["PatientName", "StudyDate", "Rows", "PixelSpacing"]
+df = pa.table(arrow_dicom.read_attributes(["a.dcm", "b.dcm"], columns)).to_pandas()
+print(df)
 ```
 
 ### Rust
@@ -48,11 +50,13 @@ cargo add arrow-dicom --git https://github.com/obin1000/arrow-dicom
 ```
 
 ```rust,no_run
-use arrow_dicom::{ReadOptions, read_file};
+use arrow_dicom::{AttributeOptions, AttributeReader, Column};
 
-fn main() -> Result<(), arrow_dicom::Error> {
-    for batch in read_file("a.dcm", ReadOptions::default())? {
-        println!("{} data elements", batch.num_rows());
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let columns = vec![Column::new("PatientName")?, Column::new("Rows")?];
+    let paths = ["a.dcm".into(), "b.dcm".into()];
+    for batch in AttributeReader::new(paths, columns, AttributeOptions::default())? {
+        println!("{} files", batch?.num_rows());
     }
     Ok(())
 }
@@ -75,14 +79,14 @@ target_link_libraries(my_program PRIVATE arrow_dicom::arrow_dicom)
 #include <iostream>
 
 int main() {
-  arrow_dicom::ElementReader reader({"a.dcm", "b.dcm"});
+  arrow_dicom::AttributeReader reader({"a.dcm", "b.dcm"}, {"PatientName", "Rows"});
   while (auto batch = reader.next())
-    std::cout << (*batch)->length << " data elements\n";
+    std::cout << (*batch)->length << " files\n";
 }
 ```
 
 `reader.stream()` gives an `ArrowArrayStream` for any Arrow implementation. From
-C, call `arrow_dicom_read_files` in
+C, call `arrow_dicom_read_attributes` in
 [`arrow_dicom.h`](crates/arrow-dicom-capi/include/arrow_dicom.h).
 
 ## Example: from DICOM to Arrow
@@ -99,7 +103,26 @@ A small, made-up DICOM file, as pydicom prints it:
 (0028,0010) Rows                                US: 512
 ```
 
-`arrow_dicom.read("example.dcm")` turns it into these rows:
+### One row per file
+
+`arrow_dicom.read_attributes("example.dcm", ["PatientName", "Modality", "Rows", "StudyDate"])`
+gives:
+
+| file | PatientName | Modality | Rows | StudyDate | issues | error |
+| --- | --- | --- | --- | --- | --- | --- |
+| example.dcm | Doe^Zoë | CT | 512 | *null* | *null* | *null* |
+
+- **Types** come from the DICOM dictionary, so they are the same for every file: here
+  text, uint16 for Rows, and a date.
+- **`issues`** says which values could not be converted, and why. A null without an
+  issue, such as this study date, means that the attribute is absent or empty.
+- **`error`** is only used with `errors="report"`, see [below](#files-that-break-the-standard).
+- Inside a sequence, say which item:
+  `"ReferencedImageSequence[0].ReferencedSOPInstanceUID"`.
+
+### One row per data element
+
+`arrow_dicom.read_elements("example.dcm")` gives everything in the file:
 
 | offset | path | depth | tag | vr | keyword | length | value | text | text_status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -119,19 +142,19 @@ A small, made-up DICOM file, as pydicom prints it:
   is null, because nothing is wrong with this file.
 - The rows of the file meta group (`0002xxxx`) come first, and are left out too.
 
-`tag` is an integer, shown here in hexadecimal. All columns are described in
-[ARCHITECTURE.md](docs/ARCHITECTURE.md#schema).
+`tag` is an integer, shown here in hexadecimal. Both tables are described in
+[ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Recipes
 
-Convert DICOM metadata to Parquet:
+Save all DICOM metadata as Parquet:
 
 ```python
 import arrow_dicom
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-pq.write_table(pa.table(arrow_dicom.read(["a.dcm", "b.dcm"])), "metadata.parquet")
+pq.write_table(pa.table(arrow_dicom.read_elements(["a.dcm", "b.dcm"])), "metadata.parquet")
 ```
 
 Get a Polars DataFrame, which needs no PyArrow:
@@ -140,21 +163,18 @@ Get a Polars DataFrame, which needs no PyArrow:
 import arrow_dicom
 import polars as pl
 
-df = pl.DataFrame(arrow_dicom.read(["a.dcm", "b.dcm"]))
-print(df.filter(pl.col("keyword") == "PatientName").select("file", "text"))
+df = pl.DataFrame(arrow_dicom.read_attributes(["a.dcm", "b.dcm"], ["PatientName", "Rows"]))
+print(df)
 ```
 
-One row per file, with a column per attribute:
+Choose the names of the columns:
 
 ```python
 import arrow_dicom
 import polars as pl
 
-wide = (
-    pl.DataFrame(arrow_dicom.read(["a.dcm", "b.dcm"]))
-    .filter(pl.col("depth") == 0, pl.col("keyword").is_in(["PatientID", "Modality"]))
-    .pivot("keyword", index="file", values="text")
-)
+columns = {"patient": "PatientID", "image": "SOPInstanceUID", "height": "Rows"}
+print(pl.DataFrame(arrow_dicom.read_attributes("a.dcm", columns)))
 ```
 
 Query DICOM files with SQL in DuckDB:
@@ -164,24 +184,22 @@ import arrow_dicom
 import duckdb
 import pyarrow as pa
 
-elements = pa.table(arrow_dicom.read(["a.dcm", "b.dcm"]))
-print(duckdb.sql("SELECT file, text FROM elements WHERE keyword = 'Modality'"))
+files = pa.table(arrow_dicom.read_attributes(["a.dcm", "b.dcm"], ["PatientID", "Rows"]))
+print(duckdb.sql('SELECT PatientID, count(*) FROM files WHERE "Rows" >= 512 GROUP BY ALL'))
 ```
 
-Read a numeric value. `value` is always little endian:
+Find an attribute wherever it is, also inside sequences:
 
 ```python
-import struct
-
 import arrow_dicom
 import polars as pl
 
-df = pl.DataFrame(arrow_dicom.read("a.dcm"))
-rows = df.filter(pl.col("keyword") == "Rows")["value"][0]
-print(struct.unpack("<H", rows)[0])
+df = pl.DataFrame(arrow_dicom.read_elements("a.dcm"))
+print(df.filter(pl.col("keyword") == "PatientName").select("path", "text"))
 ```
 
-Pixel data is listed but not copied unless you pass `include_pixel_data=True`.
+In the element table, pixel data is listed but not copied unless you pass
+`include_pixel_data=True`.
 
 ## Files that break the standard
 
@@ -192,24 +210,36 @@ import arrow_dicom
 import pyarrow as pa
 
 try:
-    pa.table(arrow_dicom.read("odd.dcm"))
+    pa.table(arrow_dicom.read_elements("odd.dcm"))
 except Exception as error:
     print(error)  # odd.dcm: at byte ...: element (0010,0010) has invalid length 3
 ```
 
-Tolerant mode accepts a fixed set of deviations instead, such as odd lengths and
-duplicate tags, and records each one in the `deviations` column:
+To go through a large archive, give those files a row with the reason instead:
 
 ```python
 import arrow_dicom
 import polars as pl
 
-df = pl.DataFrame(arrow_dicom.read("odd.dcm", tolerant=True))
+stream = arrow_dicom.read_attributes(["a.dcm", "odd.dcm"], ["PatientID"], errors="report")
+df = pl.DataFrame(stream)
+print(df.filter(pl.col("error").is_not_null()).select("file", "error"))
+```
+
+Tolerant mode accepts a fixed set of deviations, such as odd lengths and duplicate
+tags. The element table records each one in the `deviations` column:
+
+```python
+import arrow_dicom
+import polars as pl
+
+df = pl.DataFrame(arrow_dicom.read_elements("odd.dcm", tolerant=True))
 print(df.filter(pl.col("deviations").is_not_null()).select("path", "deviations"))
 ```
 
-In Rust use `ReadOptions::default().with_tolerant(true)`, in C the flag
-`ARROW_DICOM_TOLERANT`, and in C++ `ReadOptions::tolerant`. The accepted
+`read_attributes` has `tolerant=True` too, and lists them in `issues`. An attribute that
+occurs twice is null there, because there is no telling which value is right. Rust, C
+and C++ have the same options. The accepted
 deviations are listed in [ARCHITECTURE.md](docs/ARCHITECTURE.md#tolerant-mode).
 Truncated files are refused in both modes.
 

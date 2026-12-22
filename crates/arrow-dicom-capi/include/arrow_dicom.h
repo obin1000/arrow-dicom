@@ -67,19 +67,24 @@ struct ArrowArrayStream {
 #define ARROW_DICOM_OK 0
 #define ARROW_DICOM_INVALID_ARGUMENT 1
 #define ARROW_DICOM_INTERNAL_ERROR 2
+#define ARROW_DICOM_INVALID_COLUMN 3
 
-/* Flags for arrow_dicom_read_files. */
+/* Flags. */
+/* Only for arrow_dicom_read_elements: copy pixel data into `value`. */
 #define ARROW_DICOM_INCLUDE_PIXEL_DATA 1u
-/* Accept a fixed set of deviations from the standard, and record each one in
- * the `deviations` column. Without this flag such files are refused. */
+/* Accept a fixed set of deviations from the standard, and record them in the
+ * `deviations` or `issues` column. Without this flag such files are refused. */
 #define ARROW_DICOM_TOLERANT 2u
+/* Only for arrow_dicom_read_attributes: give a file that cannot be read a row
+ * with only `file` and `error`, and go on with the next file. */
+#define ARROW_DICOM_REPORT_ERRORS 4u
 
 /* Version of the library, such as "0.1.0". Never freed by the caller. */
 const char* arrow_dicom_version(void);
 
-/* Create a stream over the data elements of `path_count` files.
+/* The two functions below create a stream over `path_count` files.
  *
- * `paths` holds UTF-8 strings, also on Windows. They are copied.
+ * All strings are UTF-8, also paths on Windows. They are copied.
  * `flags` is 0 or a combination of the flags above.
  *
  * On ARROW_DICOM_OK, `out` holds a stream that the caller must release. On any
@@ -89,8 +94,28 @@ const char* arrow_dicom_version(void);
  * nonzero, and `get_last_error` then names the file and the reason. The stream
  * must not be used after that, other than to release it.
  */
-int32_t arrow_dicom_read_files(const char* const* paths, size_t path_count,
-                               uint32_t flags, struct ArrowArrayStream* out);
+
+/* One row per data element, with the bytes of its value. */
+int32_t arrow_dicom_read_elements(const char* const* paths, size_t path_count,
+                                  uint32_t flags, struct ArrowArrayStream* out);
+
+/* One row per file, with a typed column for each requested attribute.
+ *
+ * `attributes` holds `column_count` requests: a keyword such as "PatientID", a tag
+ * such as "00100020", or an attribute inside an item of a sequence such as
+ * "ReferencedImageSequence[0].ReferencedSOPInstanceUID". `names` holds as many
+ * column names, or is NULL to use the requests as names.
+ *
+ * A request that cannot work gives ARROW_DICOM_INVALID_COLUMN. The reason is
+ * then written to `message`, cut off to fit `message_size` bytes including the
+ * final NUL. `message` may be NULL.
+ */
+int32_t arrow_dicom_read_attributes(const char* const* paths, size_t path_count,
+                                    const char* const* attributes,
+                                    const char* const* names,
+                                    size_t column_count, uint32_t flags,
+                                    struct ArrowArrayStream* out, char* message,
+                                    size_t message_size);
 
 #ifdef __cplusplus
 }

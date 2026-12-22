@@ -34,19 +34,22 @@ def test_example_runs(code, make_file, tmp_path, monkeypatch, capsys):
     make_file("odd.dcm", b"Doe")
     monkeypatch.chdir(tmp_path)
 
-    names = {}
-    exec(code, names)  # noqa: S102, our own documentation
+    exec(code, {})  # noqa: S102, our own documentation
     output = capsys.readouterr().out
     if "PatientName" in code:
         assert "Doe^Jane" in output
-    if 'unpack("<H"' in code:
-        assert output == "512\n"
+    if '"Rows"' in code and "duckdb" not in code:
+        assert "512" in output
+    if "duckdb" in code:
+        assert "P1" in output and "2" in output
     if "deviations" in code:
         assert "odd_length" in output
     if "except" in code:
         assert "odd.dcm" in output and "invalid length 3" in output
-    if "wide" in code:
-        assert names["wide"]["PatientID"].to_list() == ["P1", "P1"]
+    if "report" in code:
+        assert "odd.dcm" in output
+        # The README shows only the refused files.
+        assert ("a.dcm" in output) == ("PatientName" in code)
 
 
 def as_markdown(rows: list[dict]) -> str:
@@ -61,7 +64,7 @@ def as_markdown(rows: list[dict]) -> str:
             return f"`{value.hex(' ').upper()}`"
         return f"`{value}`" if name == "path" else str(value)
 
-    names = [n for n in rows[0] if n not in {"file", "deviations"}]
+    names = list(rows[0])
     lines = [names, ["---"] * len(names)]
     lines += [[cell(n, row[n]) for n in names] for row in rows]
     return "\n".join(f"| {' | '.join(line)} |" for line in lines)
@@ -82,12 +85,20 @@ def test_input_and_output_example(make_file):
         + name
         + explicit(0x00280010, b"US", struct.pack("<H", 512))
     )
-    rows = pa.table(arrow_dicom.read(path)).to_pylist()
+    rows = pa.table(arrow_dicom.read_elements(path)).to_pylist()
     assert all(row["deviations"] is None for row in rows)
-    output = as_markdown([row for row in rows if row["tag"] >> 16 != 2])
+    left_out = {"file", "deviations"}
+    output = as_markdown(
+        [{n: v for n, v in r.items() if n not in left_out} for r in rows if r["tag"] >> 16 != 2]
+    )
     dump = "\n".join(line.rstrip() for line in str(pydicom.dcmread(path)).splitlines())
     dump = dump[dump.index("(0008,0005)") :]
 
     readme = (ROOT / "README.md").read_text("utf-8")
     assert f"```text\n{dump}\n```" in readme, dump
+    assert f"\n{output}\n" in readme, output
+
+    columns = ["PatientName", "Modality", "Rows", "StudyDate"]
+    [row] = pa.table(arrow_dicom.read_attributes(path, columns)).to_pylist()
+    output = as_markdown([row | {"file": path.name}])
     assert f"\n{output}\n" in readme, output
