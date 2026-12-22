@@ -1,0 +1,91 @@
+# arrow-dicom
+
+> DICOM reader for Python, Rust, C and C++ that returns Apache Arrow data: one row per data element, with one fixed schema for every file. Reading only. It does not write DICOM, decode pixels or de-identify.
+
+Repository: https://github.com/obin1000/arrow-dicom
+Not on PyPI or crates.io. Install from git; this compiles Rust code:
+
+- Python (3.11+): `pip install "git+https://github.com/obin1000/arrow-dicom#subdirectory=crates/arrow-dicom-python"`
+- Rust (1.88+): `cargo add arrow-dicom --git https://github.com/obin1000/arrow-dicom`
+- C and C++: CMake FetchContent with `SOURCE_SUBDIR crates/arrow-dicom-capi`, then link `arrow_dicom::arrow_dicom`
+
+## Python API
+
+`arrow_dicom.read(paths, *, include_pixel_data=False, tolerant=False) -> ElementStream`
+
+- `paths`: one path or an iterable of paths. Directories are not expanded.
+- The result supports the Arrow PyCapsule interface. Pass it to `polars.DataFrame(...)` or `pyarrow.table(...)`. It has no other methods and can be consumed once.
+- Files are opened while the stream is consumed, so errors are raised by the consumer, not by `read`. The exception type depends on the consumer. The message names the file.
+- The first bad file ends the stream. To skip bad files, read them one at a time.
+
+```python
+import arrow_dicom
+import polars as pl
+
+frames = []
+for path in ["a.dcm", "odd.dcm"]:
+    try:
+        frames.append(pl.DataFrame(arrow_dicom.read(path)))
+    except Exception as error:
+        print("refused:", error)
+df = pl.concat(frames)
+name = df.filter(pl.col("path") == "00100010")["text"].to_list()
+```
+
+## Schema
+
+| Column | Arrow type | Meaning |
+|---|---|---|
+| file | dictionary<int32, utf8> | Path as given |
+| offset | uint64 | Position of the element in the file |
+| path | utf8 | Location in the file: `00100010`, or `00081140[0].00081155` inside a sequence |
+| depth | uint16 | Number of enclosing sequences. 0 is the main data set or file meta group |
+| tag | uint32 | 0xGGGGEEEE, so PatientName is 0x00100010 |
+| vr | utf8 | Value representation. In implicit VR files also `US or SS`, `OB or OW`, `US or OW` |
+| keyword | utf8, nullable | `PatientName`. Null for private and unknown tags |
+| length | uint32, nullable | Declared length. Null if undefined |
+| value | large_binary, nullable | Raw bytes, numbers in little endian. Null for sequences and for pixel data that was not requested |
+| text | large_utf8, nullable | Decoded text without trailing padding. Null for binary VRs and undecodable text |
+| text_status | utf8, nullable | `ok`, `invalid_bytes`, `unsupported_charset`. Null for binary VRs |
+| deviations | list<utf8>, nullable | Only in tolerant mode: what was wrong with this element |
+
+## Rules that are easy to get wrong
+
+- Filter on `path` or on `keyword` together with `depth == 0` for top-level attributes. A keyword also matches inside sequences.
+- Numbers (US, SS, UL, SL, FL, FD) are not in `text`. Decode `value`, for example `struct.unpack("<H", value)` for US. DS and IS are numbers written as text, so parse `text`.
+- Multiple values are one string separated by backslashes: `text.split("\\")`.
+- A null `text` with `text_status` other than `ok` means the text exists but could not be decoded. Do not treat it as missing.
+- With `tolerant=True` a path can occur twice, marked `duplicate_tag`. The two values may differ.
+- With `include_pixel_data=True`, compressed pixel data has one row per fragment, `7FE00010[0]` being the Basic Offset Table.
+- The output contains patient data. Do not print or log values.
+
+## Rust API
+
+```rust
+use arrow_dicom::{ElementReader, ReadOptions, element_schema, read_bytes, read_file};
+
+let options = ReadOptions::default().with_pixel_data(true).with_tolerant(true);
+let batches: Vec<arrow_array::RecordBatch> = read_file("a.dcm", options)?; // arrow_dicom::Error
+let batches = read_bytes("name", &bytes, options)?;
+let reader = ElementReader::new(paths, options); // arrow_array::RecordBatchReader over many files
+```
+
+`arrow_dicom::parse::Parser` gives the elements without building Arrow data.
+
+## C and C++ API
+
+```c
+/* flags: ARROW_DICOM_INCLUDE_PIXEL_DATA | ARROW_DICOM_TOLERANT. Paths are UTF-8. */
+int32_t arrow_dicom_read_files(const char* const* paths, size_t path_count,
+                               uint32_t flags, struct ArrowArrayStream* out);
+const char* arrow_dicom_version(void);
+```
+
+C++: `arrow_dicom::ElementReader reader({"a.dcm"}, options);`, then `reader.next()` until it returns `std::nullopt`, or `reader.stream()` for an Arrow library. Errors are thrown as `arrow_dicom::Error`.
+
+## More
+
+- [README](https://github.com/obin1000/arrow-dicom/blob/main/README.md): recipes for Parquet, pandas and DuckDB
+- [Architecture](https://github.com/obin1000/arrow-dicom/blob/main/docs/ARCHITECTURE.md): schema, tolerant mode, known limits
+- [C header](https://github.com/obin1000/arrow-dicom/blob/main/crates/arrow-dicom-capi/include/arrow_dicom.h)
+- [Python type stubs](https://github.com/obin1000/arrow-dicom/blob/main/crates/arrow-dicom-python/python/arrow_dicom/_native.pyi)

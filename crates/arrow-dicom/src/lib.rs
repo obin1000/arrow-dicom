@@ -23,3 +23,8 @@ pub use deviation::{Deviation, Deviations};
 pub use error::{Error, ParseError, ParseErrorKind};
 pub use stream::{ElementReader, read_file};
 pub use vr::Vr;
+
+/// Compiles the Rust examples in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct Readme;
