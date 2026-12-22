@@ -13,9 +13,11 @@
 mod batch;
 mod deviation;
 mod error;
+mod multiplicity;
 pub mod parse;
 mod stream;
 pub mod text;
+pub mod value;
 mod vr;
 
 pub use batch::{ReadOptions, element_schema, read_bytes};

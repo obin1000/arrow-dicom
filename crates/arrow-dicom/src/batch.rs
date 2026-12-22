@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock};
 
@@ -13,9 +14,8 @@ use dicom_core::dictionary::{DataDictionary, DataDictionaryEntry};
 use dicom_dictionary_std::StandardDataDictionary;
 
 use crate::error::{Error, ParseError};
-use crate::parse::{Element, Encoding, Event, PIXEL_DATA, Parser, SPECIFIC_CHARACTER_SET};
+use crate::parse::{Element, Event, PIXEL_DATA, Parser, SPECIFIC_CHARACTER_SET};
 use crate::text::{self, Charset};
-use crate::vr::Vr;
 
 const FLOAT_PIXEL_DATA: Tag = Tag(0x7FE0, 0x0008);
 const DOUBLE_FLOAT_PIXEL_DATA: Tag = Tag(0x7FE0, 0x0009);
@@ -264,10 +264,7 @@ impl Rows {
         self.keyword.append_option(keyword(element.tag));
         self.length.append_option(element.length);
         match value {
-            Some(value) => match swapped(element.vr, value, element.encoding) {
-                Some(value) => self.value.append_value(value),
-                None => self.value.append_value(value),
-            },
+            Some(_) => self.value.append_value(little_endian(element)),
             None => self.value.append_null(),
         }
         match value.and_then(|value| text::decode(element.vr, value, charset)) {
@@ -323,14 +320,15 @@ fn keyword(tag: Tag) -> Option<&'static str> {
     DICTIONARY.by_tag(tag).map(|entry| entry.alias())
 }
 
-/// Convert a big endian value to little endian, or `None` if already right.
-fn swapped(vr: Vr, value: &[u8], encoding: Encoding) -> Option<Vec<u8>> {
-    let word = vr.word_size();
-    if !encoding.big_endian || word == 1 {
-        return None;
+/// Value of an element with its numbers in little endian.
+pub(crate) fn little_endian<'a>(element: &Element<'a>) -> Cow<'a, [u8]> {
+    let value = element.value.unwrap_or_default();
+    let word = element.vr.word_size();
+    if !element.encoding.big_endian || word == 1 {
+        return Cow::Borrowed(value);
     }
     let mut value = value.to_vec();
     // The parser has already checked that the length is a multiple of `word`.
     value.chunks_exact_mut(word).for_each(<[u8]>::reverse);
-    Some(value)
+    Cow::Owned(value)
 }

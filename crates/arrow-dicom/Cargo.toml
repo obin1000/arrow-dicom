@@ -12,6 +12,7 @@ bench = false # criterion only, so its command line options work
 [dependencies]
 arrow-array.workspace = true
 arrow-schema.workspace = true
+chrono.workspace = true
 dicom-core.workspace = true
 dicom-dictionary-std.workspace = true
 thiserror.workspace = true
