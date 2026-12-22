@@ -222,6 +222,13 @@ files into a table, or for the same reader in several languages.
 
 ## Limits
 
+arrow-dicom does not support the whole DICOM standard.
+[CONFORMANCE.md](docs/CONFORMANCE.md) lists what is supported, what is refused and
+what is not checked. The most important limits:
+
+- Compressed images are returned as stored fragments. A fragment is not always a
+  whole frame.
+- Missing or contradictory attributes are not reported.
 - Text in ASCII, Latin-1 and UTF-8 is decoded. For other character sets, only
   plain ASCII values are.
 - Deflated transfer syntaxes are refused.
