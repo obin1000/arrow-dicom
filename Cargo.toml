@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/arrow-dicom",
+    "crates/arrow-dicom-capi",
+    "crates/arrow-dicom-python",
+]
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+# No licence has been chosen yet, so publishing is blocked on purpose.
+publish = false
+
+[workspace.dependencies]
+arrow-dicom = { path = "crates/arrow-dicom" }
+arrow-array = { version = "60.2", default-features = false }
+arrow-schema = { version = "60.2", default-features = false }
+dicom-core = "0.10.1"
+dicom-dictionary-std = "0.10.1"
+thiserror = "2"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+# Malformed input must become an error, never a panic or a wrapped integer.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+# Panics are caught at the stream boundary, so they must unwind.
+panic = "unwind"
+overflow-checks = true

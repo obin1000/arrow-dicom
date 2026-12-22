@@ -1,0 +1,21 @@
+[package]
+name = "arrow-dicom-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arrow-dicom = { path = "../crates/arrow-dicom" }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "read"
+path = "fuzz_targets/read.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

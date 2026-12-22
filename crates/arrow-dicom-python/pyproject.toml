@@ -1,0 +1,22 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "arrow-dicom"
+description = "DICOM reader that produces Apache Arrow data"
+requires-python = ">=3.11"
+dynamic = ["version"]
+# No runtime dependencies: data is handed over through the Arrow PyCapsule
+# interface, which pyarrow, polars, duckdb and pandas all understand.
+dependencies = []
+
+[dependency-groups]
+dev = ["pyarrow>=21", "polars>=1.30", "pydicom>=3", "pytest>=8"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "arrow_dicom._native"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

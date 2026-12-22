@@ -1,0 +1,28 @@
+[package]
+name = "arrow-dicom"
+description = "DICOM reader that produces Apache Arrow record batches"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+bench = false # criterion only, so its command line options work
+
+[dependencies]
+arrow-array.workspace = true
+arrow-schema.workspace = true
+dicom-core.workspace = true
+dicom-dictionary-std.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+criterion = "0.8"
+proptest = "1.12"
+
+[[bench]]
+name = "read"
+harness = false
+
+[lints]
+workspace = true

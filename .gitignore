@@ -1,0 +1,17 @@
+/target
+/build
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyd
+*.so
+*.dylib
+*.whl
+
+# Patient data must never be committed. Test files are generated in code.
+*.dcm
+*.DCM
+*.dicom

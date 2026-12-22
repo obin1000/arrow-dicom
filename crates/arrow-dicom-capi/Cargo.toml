@@ -1,0 +1,18 @@
+[package]
+name = "arrow-dicom-capi"
+description = "C and C++ interface to arrow-dicom, based on the Arrow C stream interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "arrow_dicom_c"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+arrow-array = { workspace = true, features = ["ffi"] }
+arrow-dicom.workspace = true
+
+[lints]
+workspace = true
