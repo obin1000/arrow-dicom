@@ -50,6 +50,11 @@ impl Deviation {
         }
     }
 
+    /// Whether this is about the file as a whole rather than one element.
+    pub fn concerns_file(self) -> bool {
+        !matches!(self, Self::OddLength | Self::DuplicateTag | Self::TagOrder)
+    }
+
     fn bit(self) -> u8 {
         match self {
             Self::OddLength => 1,
@@ -72,6 +77,11 @@ impl Deviations {
     /// Whether nothing deviated.
     pub fn is_empty(self) -> bool {
         self.0 == 0
+    }
+
+    /// Whether `deviation` is in this set.
+    pub fn contains(self, deviation: Deviation) -> bool {
+        self.0 & deviation.bit() != 0
     }
 
     /// The deviations in this set.

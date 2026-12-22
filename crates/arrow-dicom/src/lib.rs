@@ -1,6 +1,9 @@
 //! DICOM reader that produces Apache Arrow record batches.
 //!
-//! Every data element becomes one row, and the bytes of its value are kept.
+//! There are two views of a file. [`ElementReader`] gives every data element a row,
+//! with the bytes of its value. [`AttributeReader`] gives every file a row, with a
+//! typed column for each requested attribute.
+//!
 //! Anything the reader cannot interpret with certainty is reported, either as
 //! an error for the file or as a status on the row. It is never guessed.
 //!
@@ -10,6 +13,7 @@
 //! See `docs/ARCHITECTURE.md` for the schema and the reasoning behind it.
 #![forbid(unsafe_code)]
 
+mod attributes;
 mod batch;
 mod deviation;
 mod error;
@@ -20,6 +24,7 @@ pub mod text;
 pub mod value;
 mod vr;
 
+pub use attributes::{AttributeOptions, AttributeReader, Column, ColumnError, ColumnErrorReason};
 pub use batch::{ReadOptions, element_schema, read_bytes};
 pub use deviation::{Deviation, Deviations};
 pub use error::{Error, ParseError, ParseErrorKind};
