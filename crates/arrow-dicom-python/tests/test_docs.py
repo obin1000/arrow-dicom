@@ -4,7 +4,11 @@ import re
 import struct
 from pathlib import Path
 
+import arrow_dicom
+import pyarrow as pa
+import pydicom
 import pytest
+from conftest import explicit
 
 ROOT = Path(__file__).parents[3]
 EXAMPLES = [
@@ -43,3 +47,47 @@ def test_example_runs(code, make_file, tmp_path, monkeypatch, capsys):
         assert "odd.dcm" in output and "invalid length 3" in output
     if "wide" in code:
         assert names["wide"]["PatientID"].to_list() == ["P1", "P1"]
+
+
+def as_markdown(rows: list[dict]) -> str:
+    """Show rows the way the README does."""
+
+    def cell(name, value):
+        if value is None:
+            return "*null*"
+        if name == "tag":
+            return f"`0x{value:08X}`"
+        if name == "value":
+            return f"`{value.hex(' ').upper()}`"
+        return f"`{value}`" if name == "path" else str(value)
+
+    names = [n for n in rows[0] if n not in {"file", "deviations"}]
+    lines = [names, ["---"] * len(names)]
+    lines += [[cell(n, row[n]) for n in names] for row in rows]
+    return "\n".join(f"| {' | '.join(line)} |" for line in lines)
+
+
+def test_input_and_output_example(make_file):
+    item = explicit(0x00081155, b"UI", b"1.2.3\0")
+    item = struct.pack("<HHI", 0xFFFE, 0xE000, len(item)) + item
+    path = make_file("example.dcm", b"Doe^Zo\xeb ")
+    whole = path.read_bytes()
+    name = explicit(0x00100010, b"PN", b"Doe^Zo\xeb ")
+    path.write_bytes(
+        whole.removesuffix(name)
+        + explicit(0x00080005, b"CS", b"ISO_IR 100")
+        + explicit(0x00080060, b"CS", b"CT")
+        + struct.pack("<HH2sHI", 0x0008, 0x1140, b"SQ", 0, len(item))
+        + item
+        + name
+        + explicit(0x00280010, b"US", struct.pack("<H", 512))
+    )
+    rows = pa.table(arrow_dicom.read(path)).to_pylist()
+    assert all(row["deviations"] is None for row in rows)
+    output = as_markdown([row for row in rows if row["tag"] >> 16 != 2])
+    dump = "\n".join(line.rstrip() for line in str(pydicom.dcmread(path)).splitlines())
+    dump = dump[dump.index("(0008,0005)") :]
+
+    readme = (ROOT / "README.md").read_text("utf-8")
+    assert f"```text\n{dump}\n```" in readme, dump
+    assert f"\n{output}\n" in readme, output
